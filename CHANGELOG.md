@@ -22,3 +22,7 @@
 - Nécessite PHP ≥ 7.4 (compatible avec PrestaShop 1.7.8 à 8.x)
 - Rendu conditionnel selon les règles panier (pays, produits, catégories, remises existantes)
 - Code modulaire et évolutif
+# 2026-07-18
+
+- Hide the free-shipping progress message when the effective shipping cost is already zero, including payment-credit gift cards.
+- Reuse the `sj4web_ordercredits` shipping eligibility base when available.

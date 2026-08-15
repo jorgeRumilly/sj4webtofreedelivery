@@ -376,6 +376,12 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
             return [];
         }
 
+        // A payment credit can make shipping free without being a native
+        // shipping-only cart rule. In that case no threshold message applies.
+        if ((float) $cart->getTotalShippingCost() <= 0.0) {
+            return [];
+        }
+
         $products = $cart->getProducts();
         $excluded = array_map('intval', explode(',', (Configuration::get('SJ4WEB_EXCLUDED_CATEGORIES')) ?? ''));
         if (count($excluded) === 1 && $excluded[0] === 0) {
@@ -391,6 +397,21 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
 
         $taxExcl = Group::getPriceDisplayMethod(Group::getCurrent()->id);
         $total = $cart->getOrderTotal(!$taxExcl, Cart::BOTH_WITHOUT_SHIPPING);
+
+        // Keep the progress message aligned with the credit-aware shipping
+        // base used by sj4web_ordercredits.
+        if (Module::isInstalled('sj4web_ordercredits')
+            && Module::isEnabled('sj4web_ordercredits')
+        ) {
+            require_once _PS_MODULE_DIR_ . 'sj4web_ordercredits/classes/Sj4webOrdercreditsResolver.php';
+            $creditAwareTotal = Sj4webOrdercreditsResolver::calculateShippingEligibilityTotal(
+                $cart,
+                !$taxExcl
+            );
+            if ($creditAwareTotal !== null) {
+                $total = $creditAwareTotal;
+            }
+        }
         $discount = $cart->getOrderTotal(!$taxExcl, Cart::ONLY_DISCOUNTS);
 
         $categoryIds = array_merge(...array_map(
