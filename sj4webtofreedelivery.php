@@ -14,7 +14,7 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
     {
         $this->name = 'sj4webtofreedelivery';
         $this->tab = 'front_office_features';
-        $this->version = '2.0.0';
+        $this->version = '2.0.1';
         $this->author = 'SJ4WEB.FR';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -460,6 +460,50 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
     }
 
     /**
+     * Retire les paliers dont le bon ne peut s'appliquer à aucun produit du panier.
+     *
+     * Exemple : un bon limité à une marque n'est pas annoncé si le panier ne contient
+     * aucun produit de cette marque. Seules les restrictions produits de la règle panier
+     * sont vérifiées ici (le montant minimum est justement ce que le message annonce).
+     * Un palier dont le code n'existe pas dans PrestaShop est retiré aussi.
+     *
+     * @param array $tiers Paliers triés par seuil croissant
+     * @param Cart|null $cart
+     * @return array Paliers conservés, même ordre, clés renumérotées
+     */
+    private function filterTiersApplicableToCart(array $tiers, $cart): array
+    {
+        if (empty($tiers)) {
+            return [];
+        }
+
+        $kept = [];
+        foreach ($tiers as $tier) {
+            $idCartRule = (int)CartRule::getIdByCode((string)($tier['voucher_code'] ?? ''));
+            if (!$idCartRule) {
+                continue;
+            }
+
+            $cartRule = new CartRule($idCartRule);
+            if (!Validate::isLoadedObject($cartRule)) {
+                continue;
+            }
+
+            if ($cartRule->product_restriction) {
+                if (!Validate::isLoadedObject($cart)
+                    || true !== $cartRule->checkProductRestrictionsFromCart($cart, false, false, false)
+                ) {
+                    continue;
+                }
+            }
+
+            $kept[] = $tier;
+        }
+
+        return $kept;
+    }
+
+    /**
      * Récupère le pourcentage de remise depuis un CartRule PrestaShop
      *
      * @param string $voucherCode Code du bon de réduction
@@ -607,6 +651,10 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
 
         // Récupérer les paliers depuis le module payment_discount
         $tiers = $this->getTiersFromPaymentDiscountModule();
+
+        // Ne garder que les paliers dont le bon peut s'appliquer aux produits du panier
+        // (restrictions produits / marques / catégories de la règle panier)
+        $tiers = $this->filterTiersApplicableToCart($tiers, $this->context->cart);
         if (empty($tiers)) {
             return null;
         }
@@ -622,32 +670,27 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
 
         // Filtrer les paliers selon trigger_threshold
         // Ne garder que les paliers dont le trigger_threshold (ou threshold si null) est atteint
-        $tiers = array_filter($tiers, function ($tier) use ($effectiveTotal) {
+        $tiers = array_values(array_filter($tiers, function ($tier) use ($effectiveTotal) {
             $triggerThreshold = isset($tier['trigger_threshold']) && $tier['trigger_threshold'] > 0
                 ? (float)$tier['trigger_threshold']
                 : (float)$tier['threshold'];
             return $effectiveTotal >= $triggerThreshold;
-        });
+        }));
 
         // Détecter si un BR du module est déjà appliqué
         $appliedVoucher = $this->getAppliedDiscountVoucher($this->context->cart, $tiers);
 
-        // Trouver le palier actuel et le palier suivant
+        // Palier actuel = dernier palier atteint ; palier suivant = premier palier non atteint
+        // (paliers triés par seuil croissant). Une fois le dernier palier atteint, il n'y a plus
+        // de palier suivant : pas de montant restant négatif.
         $currentTier = null;
         $nextTier = null;
 
-        foreach ($tiers as $index => $tier) {
+        foreach ($tiers as $tier) {
             if ($effectiveTotal >= (float)$tier['threshold']) {
                 $currentTier = $tier;
-                // Chercher le palier suivant
-                if (isset($tiers[$index + 1])) {
-                    $nextTier = $tiers[$index + 1];
-                }
             } else {
-                // Premier palier non atteint = c'est le prochain
-                if ($nextTier === null) {
-                    $nextTier = $tier;
-                }
+                $nextTier = $tier;
                 break;
             }
         }

@@ -1,5 +1,16 @@
 # Changelog – sj4webtofreedelivery
 
+## [2.0.1] – 2026-11-28
+
+### Corrections
+- Paliers de remise (`sj4web_paymentdiscount`) : un palier n'est plus annoncé si son bon ne peut s'appliquer à aucun produit du panier (restrictions produits, marques, catégories de la règle panier, via `CartRule::checkProductRestrictionsFromCart`). Exemple : -3 % réservé à une marque, plus annoncé sur un panier sans cette marque.
+- Un palier dont le code de bon n'existe plus dans PrestaShop est ignoré (avant : annoncé à « 0 % »).
+- Plus de montant restant négatif (« Plus que -20,00 € ») quand le dernier palier est atteint sans que son bon soit dans le panier.
+- Paliers renumérotés après filtrage (le palier suivant était cherché par clé).
+
+### Tests
+- `tests/tiers.php` (CLI, base locale, données temporaires supprimées) : 17 cas (avec/sans la marque, 200 à 520 €, bon présent ou non, panier vide, code absent). 7 échouent sur l'ancien code.
+
 ## [1.0.0] – Version initiale stable
 
 ### Ajouts
