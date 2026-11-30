@@ -14,7 +14,7 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
     {
         $this->name = 'sj4webtofreedelivery';
         $this->tab = 'front_office_features';
-        $this->version = '2.0.0';
+        $this->version = '2.0.1';
         $this->author = 'SJ4WEB.FR';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -376,6 +376,12 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
             return [];
         }
 
+        // A payment credit can make shipping free without being a native
+        // shipping-only cart rule. In that case no threshold message applies.
+        if ((float) $cart->getTotalShippingCost() <= 0.0) {
+            return [];
+        }
+
         $products = $cart->getProducts();
         $excluded = array_map('intval', explode(',', (Configuration::get('SJ4WEB_EXCLUDED_CATEGORIES')) ?? ''));
         if (count($excluded) === 1 && $excluded[0] === 0) {
@@ -391,6 +397,21 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
 
         $taxExcl = Group::getPriceDisplayMethod(Group::getCurrent()->id);
         $total = $cart->getOrderTotal(!$taxExcl, Cart::BOTH_WITHOUT_SHIPPING);
+
+        // Keep the progress message aligned with the credit-aware shipping
+        // base used by sj4web_ordercredits.
+        if (Module::isInstalled('sj4web_ordercredits')
+            && Module::isEnabled('sj4web_ordercredits')
+        ) {
+            require_once _PS_MODULE_DIR_ . 'sj4web_ordercredits/classes/Sj4webOrdercreditsResolver.php';
+            $creditAwareTotal = Sj4webOrdercreditsResolver::calculateShippingEligibilityTotal(
+                $cart,
+                !$taxExcl
+            );
+            if ($creditAwareTotal !== null) {
+                $total = $creditAwareTotal;
+            }
+        }
         $discount = $cart->getOrderTotal(!$taxExcl, Cart::ONLY_DISCOUNTS);
 
         $categoryIds = array_merge(...array_map(
@@ -457,6 +478,50 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
         }
 
         return $result;
+    }
+
+    /**
+     * Retire les paliers dont le bon ne peut s'appliquer à aucun produit du panier.
+     *
+     * Exemple : un bon limité à une marque n'est pas annoncé si le panier ne contient
+     * aucun produit de cette marque. Seules les restrictions produits de la règle panier
+     * sont vérifiées ici (le montant minimum est justement ce que le message annonce).
+     * Un palier dont le code n'existe pas dans PrestaShop est retiré aussi.
+     *
+     * @param array $tiers Paliers triés par seuil croissant
+     * @param Cart|null $cart
+     * @return array Paliers conservés, même ordre, clés renumérotées
+     */
+    private function filterTiersApplicableToCart(array $tiers, $cart): array
+    {
+        if (empty($tiers)) {
+            return [];
+        }
+
+        $kept = [];
+        foreach ($tiers as $tier) {
+            $idCartRule = (int)CartRule::getIdByCode((string)($tier['voucher_code'] ?? ''));
+            if (!$idCartRule) {
+                continue;
+            }
+
+            $cartRule = new CartRule($idCartRule);
+            if (!Validate::isLoadedObject($cartRule)) {
+                continue;
+            }
+
+            if ($cartRule->product_restriction) {
+                if (!Validate::isLoadedObject($cart)
+                    || true !== $cartRule->checkProductRestrictionsFromCart($cart, false, false, false)
+                ) {
+                    continue;
+                }
+            }
+
+            $kept[] = $tier;
+        }
+
+        return $kept;
     }
 
     /**
@@ -607,6 +672,10 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
 
         // Récupérer les paliers depuis le module payment_discount
         $tiers = $this->getTiersFromPaymentDiscountModule();
+
+        // Ne garder que les paliers dont le bon peut s'appliquer aux produits du panier
+        // (restrictions produits / marques / catégories de la règle panier)
+        $tiers = $this->filterTiersApplicableToCart($tiers, $this->context->cart);
         if (empty($tiers)) {
             return null;
         }
@@ -622,32 +691,27 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
 
         // Filtrer les paliers selon trigger_threshold
         // Ne garder que les paliers dont le trigger_threshold (ou threshold si null) est atteint
-        $tiers = array_filter($tiers, function ($tier) use ($effectiveTotal) {
+        $tiers = array_values(array_filter($tiers, function ($tier) use ($effectiveTotal) {
             $triggerThreshold = isset($tier['trigger_threshold']) && $tier['trigger_threshold'] > 0
                 ? (float)$tier['trigger_threshold']
                 : (float)$tier['threshold'];
             return $effectiveTotal >= $triggerThreshold;
-        });
+        }));
 
         // Détecter si un BR du module est déjà appliqué
         $appliedVoucher = $this->getAppliedDiscountVoucher($this->context->cart, $tiers);
 
-        // Trouver le palier actuel et le palier suivant
+        // Palier actuel = dernier palier atteint ; palier suivant = premier palier non atteint
+        // (paliers triés par seuil croissant). Une fois le dernier palier atteint, il n'y a plus
+        // de palier suivant : pas de montant restant négatif.
         $currentTier = null;
         $nextTier = null;
 
-        foreach ($tiers as $index => $tier) {
+        foreach ($tiers as $tier) {
             if ($effectiveTotal >= (float)$tier['threshold']) {
                 $currentTier = $tier;
-                // Chercher le palier suivant
-                if (isset($tiers[$index + 1])) {
-                    $nextTier = $tiers[$index + 1];
-                }
             } else {
-                // Premier palier non atteint = c'est le prochain
-                if ($nextTier === null) {
-                    $nextTier = $tier;
-                }
+                $nextTier = $tier;
                 break;
             }
         }
