@@ -14,7 +14,7 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
     {
         $this->name = 'sj4webtofreedelivery';
         $this->tab = 'front_office_features';
-        $this->version = '2.0.1';
+        $this->version = '2.0.2';
         $this->author = 'SJ4WEB.FR';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -376,11 +376,10 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
             return [];
         }
 
-        // A payment credit can make shipping free without being a native
-        // shipping-only cart rule. In that case no threshold message applies.
-        if ((float) $cart->getTotalShippingCost() <= 0.0) {
-            return [];
-        }
+        // Shipping already free (cart over the threshold, or a payment credit that is not a
+        // native shipping-only cart rule): no free shipping message, but the discount tiers
+        // of sj4web_paymentdiscount must still be shown (they start above the free threshold).
+        $shippingAlreadyFree = (float) $cart->getTotalShippingCost() <= 0.0;
 
         $products = $cart->getProducts();
         $excluded = array_map('intval', explode(',', (Configuration::get('SJ4WEB_EXCLUDED_CATEGORIES')) ?? ''));
@@ -418,7 +417,7 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
             fn($p) => (new Product($p['id_product']))->getCategories(),
             $products
         ));
-        $message = $this->getPalletMessage($total, $categoryIds, $discount);
+        $message = $this->getPalletMessage($total, $categoryIds, $discount, $shippingAlreadyFree);
 
         if (!$message) {
             return [];
@@ -637,7 +636,7 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
      * @param array $productCategoryIds Liste des IDs de catégories des produits du panier
      * @return array|null Message structuré ou null si rien à afficher
      */
-    private function getPalletMessage(float $cartTotal, array $productCategoryIds, $cartDiscount = 0.00): ?array
+    private function getPalletMessage(float $cartTotal, array $productCategoryIds, $cartDiscount = 0.00, bool $shippingAlreadyFree = false): ?array
     {
         // Vérifie si une des catégories est exclue
         $excluded = array_filter(array_map('intval', explode(',', Configuration::get('SJ4WEB_EXCLUDED_CATEGORIES'))));
@@ -652,7 +651,7 @@ class Sj4webtofreedelivery extends Module implements WidgetInterface
         $freeThreshold = (float)Configuration::get('SJ4WEB_FREE_SHIPPING_THRESHOLD');
 
         // ===== PRIORITÉ 1 : Livraison gratuite =====
-        if ($freeEnabled && $cartTotal < $freeThreshold) {
+        if ($freeEnabled && !$shippingAlreadyFree && $cartTotal < $freeThreshold) {
             $diff = round($freeThreshold - $cartTotal, 2);
             return [
                 'type' => 'free_shipping',

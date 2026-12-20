@@ -125,6 +125,7 @@ try {
     $makeTier('TESTTFDC5', 500, 350);
 
     $module = Module::getInstanceByName('sj4webtofreedelivery');
+    $origFreeEnabled = (int) Configuration::get('SJ4WEB_FREE_SHIPPING_ENABLED');
     Configuration::set('SJ4WEB_FREE_SHIPPING_ENABLED', 0); // memory only: reach the tiers part
     Configuration::set('SJ4WEB_DISCOUNT_ENABLED', 1);
     Configuration::set('SJ4WEB_DISCOUNT_MIN_DISPLAY', 0);
@@ -169,6 +170,59 @@ try {
     // A tier whose code does not exist any more is ignored
     $makeTier('TESTTFDMISSING', 450, 300);
     check('missing voucher code ignored, 5 % still announced', 'Plus que 100,00 EUR pour 5%', $message($noCastex, 400));
+
+    // 2.0.2: once shipping is free, the tiers must still be shown (regression of the credit check)
+    check(
+        'shipping already free, 280 EUR with Castex: 3 % still announced',
+        'Plus que 20,00 EUR pour 3%',
+        (function () use ($module, $method, $ctx, $castex) {
+            $ctx->cart = $castex;
+            $res = $method->invoke($module, 280.0, [], 0.0, true);
+
+            return $res ? $res['message'] : null;
+        })()
+    );
+    Configuration::set('SJ4WEB_FREE_SHIPPING_ENABLED', 1);
+    $freeThreshold = (float) Configuration::get('SJ4WEB_FREE_SHIPPING_THRESHOLD');
+    if ($freeThreshold > 10) {
+        $below = $freeThreshold - 10;
+        $res = $method->invoke($module, $below, [], 0.0, false);
+        check('shipping not free, below threshold: free shipping message', 'free_shipping', $res ? $res['type'] : null);
+        $res = $method->invoke($module, $below, [], 0.0, true);
+        check('shipping already free (credit), below threshold: no free shipping message', null, $res ? $res['type'] : null);
+    }
+
+    // Full widget path (getWidgetVariables), real cart over the free shipping threshold
+    Configuration::set('SJ4WEB_FREE_SHIPPING_ENABLED', $origFreeEnabled);
+    $widgetCart = null;
+    foreach ($db->executeS("SELECT id_product FROM {$p}product WHERE active = 1 AND id_manufacturer = " . (int) OTHER_BRANDS[0] . ' ORDER BY id_product LIMIT 200') as $row) {
+        $price = (float) Product::getPriceStatic((int) $row['id_product'], true, 0);
+        if ($price < 20 || $price > 60) {
+            continue;
+        }
+        $qty = (int) floor(430 / $price);
+        $widgetCart = $makeCart([]);
+        $db->insert('cart_product', [
+            'id_cart' => (int) $widgetCart->id, 'id_product' => (int) $row['id_product'], 'id_product_attribute' => 0,
+            'id_address_delivery' => 0, 'id_shop' => (int) $ctx->shop->id, 'id_customization' => 0,
+            'quantity' => $qty, 'date_add' => date('Y-m-d H:i:s'),
+        ]);
+        $widgetCart = new Cart((int) $widgetCart->id);
+        break;
+    }
+    if ($widgetCart === null) {
+        check('widget: a test product between 20 and 60 EUR exists', true, false);
+    } else {
+        $ctx->cart = $widgetCart;
+        Cache::clean('Cart::getCartRules_' . (int) $widgetCart->id . '-*');
+        $total = (float) $widgetCart->getOrderTotal(true, Cart::BOTH_WITHOUT_SHIPPING);
+        $shipping = (float) $widgetCart->getTotalShippingCost();
+        echo "     widget cart: total $total EUR, shipping $shipping EUR\n";
+        check('widget: precondition, shipping is free', true, $shipping <= 0.0);
+        check('widget: precondition, total between the 5 % trigger and threshold', true, $total >= 350 && $total < 500);
+        $vars = $module->getWidgetVariables('displayReassurance', []);
+        check('widget, shipping free, ' . round($total) . ' EUR: 5 % announced', true, strpos((string) ($vars['discount_message'] ?? ''), 'pour 5%') !== false);
+    }
 } catch (Throwable $e) {
     ++$fail;
     echo 'FAIL exception: ' . $e->getMessage() . ' @' . $e->getFile() . ':' . $e->getLine() . "\n";
