@@ -1,5 +1,13 @@
 # Changelog – sj4webtofreedelivery
 
+## [2.0.2] – 2026-12-20
+
+### Corrections
+- Paliers de remise (`sj4web_paymentdiscount`) de nouveau affichés : depuis la prise en compte des avoirs `sj4web_ordercredits`, le module s'arrêtait dès que le port était gratuit. Or les paliers commencent au-dessus du seuil de livraison gratuite, ils n'étaient donc plus jamais affichés. Le port gratuit ne masque plus que le message de livraison gratuite.
+
+### Tests
+- `tests/tiers.php` : 23 cas. Nouveaux : port déjà gratuit (paliers toujours annoncés, plus de message de livraison) et passage complet par `getWidgetVariables()` avec un vrai panier au port gratuit (406 €, -5 % annoncé). 2 échouent sur la 2.0.1.
+
 ## [2.0.1] – 2026-11-28
 
 ### Corrections
